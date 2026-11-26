@@ -67,7 +67,17 @@ line as a hard-coded host that is not a known provider or a proxy the user confi
 
 ## Measured
 
-NUMBERS_PLACEHOLDER
+Calibrated on the **1,199** most-starred Vim/Neovim plugins (GitHub topics + `language:"Vim Script"` +
+awesome-neovim, ≥ 237 stars), rules frozen, then a disjoint held-out set of **698** (106–236 stars)
+scanned once:
+
+| | Calibration (1,199) | Held-out (698) |
+|---|---|---|
+| Naive grep for the dangerous APIs (`system`, `jobstart`, `io.popen`, `load`, `curl`…) | 65.2% | 55.9% |
+| Naive attack-signature regex, no context | 1.5% | 0.4% |
+| **HIGH+ (final)** | **0** | **1 (0.14%, a false positive: a distro's `install.sh` running the official rustup / go installers via `curl \| sh`)** |
+| MEDIUM | 13 (1.1%) | 5 (0.7%) |
+| Confirmed malicious | 0 | 0 |
 
 See [FINDINGS.md](FINDINGS.md) for method, noise classes and aggregate results.
 
