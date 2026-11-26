@@ -127,8 +127,8 @@ PATTERNS = {
         {"id": "obfuscated_exec", "name": "Obfuscated Code Execution",
          "desc": "Decodes base64 / char-code / hex text and executes it (load, loadstring, execute, luaeval, exec)",
          "regexes": [
-             r"(?<![\w.])(?:loadstring|load)\s*\(\s*(?:vim\.base64\.decode|vim\.fn\.base64\w*|base64\w*\.decode|from_base64|b64dec\w*|"
-             r"dec(?:ode)?64|unb64|string\.char\s*\(\s*(?:\d{1,3}\s*,\s*){24,}|string\.char\s*\(\s*(?:table\.)?unpack|"
+             r"(?<![\w.])(?:loadstring|load)\s*\(\s*(?:(?:vim\.base64\.decode|vim\.fn\.base64\w*|base64\w*\.decode|from_base64|b64dec\w*|"
+             r"dec(?:ode)?64|unb64)\s*\(\s*['\"][A-Za-z0-9+/]{24,}={0,2}['\"]|string\.char\s*\(\s*(?:\d{1,3}\s*,\s*){24,}|string\.char\s*\(\s*(?:table\.)?unpack|"
              r"\(?\s*['\"][A-Za-z0-9+/]{120,}={0,2}['\"]\s*\)?\s*:\s*gsub|['\"](?:\\\d{1,3}){40,})",
              r"(?<![\w.])(?:loadstring|load)\s*\(\s*\w{1,20}\s*\(\s*['\"][A-Za-z0-9+/]{160,}={0,2}['\"]",
              r"\bexe(?:cute)?\s+(?:py3eval|pyeval|luaeval)\s*\(\s*['\"][^\n]{0,80}(?:b64decode|base64|decode\s*\()",
@@ -218,7 +218,7 @@ PATTERNS = {
          "regexes": [r"\.ssh/id_(?:rsa|dsa|ecdsa|ed25519)\b(?!\.pub)", r"\.aws/credentials", r"\.git-credentials",
                      r"[~/]\.netrc\b", r"\.docker/config\.json", r"gh/hosts\.yml", r"\.pypirc", r"\.config/gcloud/(?:credentials|application_default)",
                      r"(?:\.kube/config)\b", r"\bkeychain\b[^\n]{0,40}find-(?:generic|internet)-password|security\s+find-(?:generic|internet)-password",
-                     r"Login Data|Local Extension Settings|cookies\.sqlite|key4\.db|logins\.json",
+                     r"\bLogin Data\b|Local Extension Settings|cookies\.sqlite|key4\.db|logins\.json",
                      r"nkbihfbeogaeaoehlefnkodbefgpgknn|wallet\.dat|Exodus/exodus\.wallet"]},
         {"id": "editor_config_write", "name": "Editor Config Write",
          "desc": "Writes the user's vimrc / init.lua / another plugin's files (persistence inside the editor)",
@@ -360,6 +360,7 @@ DEV_DIR = re.compile(r"(?:^|/)(?:tests?|spec|specs|testdata|test_data|__tests__|
                      r"node_modules|vendor/bundle|\.tests|t|minimal|\.busted|screenshots?|assets|media|samples?)/", re.I)
 DEV_FILE = re.compile(r"(?:^|/)(?:minimal(?:_init|_config|[-_]?vimrc)?|repro(?:duce)?|init_spec|test_?init|[\w-]+_spec|[\w-]+_test|"
                       r"\.?luacheckrc|stylua|selene|\.?busted|Rakefile|conftest|noxfile|tasks)\.(?:lua|vim|py|toml|rb)$", re.I)
+DEV_FILE2 = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|/)test_[\w-]+\.py$|_test\.py$", re.I)
 STARTUP_RE = re.compile(r"^(?:after/)?(?:plugin|ftdetect)/|^denops/[^/]+/main\.[jt]s$", re.I)
 USE_RE = re.compile(r"^(?:after/)?(?:autoload|lua|ftplugin|syntax|indent|colors|compiler|keymap|import|"
                     r"rplugin|python3?|pythonx|ruby|perl|denops|fnl|teal|node|plugin)/", re.I)
@@ -397,7 +398,7 @@ def context_of(path, hook_files=()):
     low = path.lower()
     if path in hook_files:
         return "install"
-    if DEV_FILE.search(low):
+    if DEV_FILE.search(low) or DEV_FILE2.search(low):
         return "dev"
     if STARTUP_RE.search(low) and not DEV_DIR.search(low):
         return "startup"
@@ -566,14 +567,19 @@ def _scan_text(text, path, findings, info, kind, ctx, own=None):
 
     # a pipe-to-shell inside a message / string is only executed if a shell sink is near it
     if kind in ("vim", "lua", "python", "js"):
+        file_sink = has_sink
         for f in local:
-            if f["id"] != "download_execute" or f["severity"] == "INFO":
+            if f["id"] not in ("download_execute", "destructive", "reverse_shell") or f["severity"] == "INFO":
                 continue
             near = "\n".join(lines[max(0, f["line"] - 4):f["line"] + 1])
             line = lines[f["line"] - 1]
             if SINK_RE.search(near) and not MSG_RE.match(line):
                 continue
             if re.search(r"\biex\b|Invoke-Expression", f["matched"], re.I) and SINK_RE.search(near):
+                continue
+            if f["id"] != "download_execute" and file_sink:
+                f["severity"] = "MEDIUM"
+                f["description"] += " [a string with no shell sink next to it; the file does run commands elsewhere]"
                 continue
             f["severity"] = "INFO"
             f["description"] += " [in a message / string with no shell sink next to it: shown to the user]"
@@ -628,6 +634,9 @@ def _scan_text(text, path, findings, info, kind, ctx, own=None):
                 and any(own.search(u) for u in urls):
             sev = "MEDIUM"          # a self-updater pulling the plugin's own file from its own repository
             desc += " [from the plugin's own repository: a self-updater, review only]"
+        if sev == "HIGH" and re.search(r"(?<![\w.])load\s*\([^\n]{0,80},\s*['\"]t['\"]\s*,\s*\{\s*\}\s*\)", lines[n - 1]):
+            sev = "MEDIUM"          # load(text, name, "t", {}): text-only chunk with an EMPTY environment (no os / io)
+            desc += " [loaded as text with an empty environment: data, not code with library access]"
         add(sev, "remote_code_exec", "Fetched Code Executed", desc, n, m.group(0), lines[n - 1])
     # binary download made executable and run, from a non-release URL, without checksum
     if (has_net or has_sink) and re.search(r"chmod\s+\+?[0-7]*x|setfperm\s*\([^\n]{0,60}x|uv\.fs_chmod|vim\.loop\.fs_chmod", text) and \
